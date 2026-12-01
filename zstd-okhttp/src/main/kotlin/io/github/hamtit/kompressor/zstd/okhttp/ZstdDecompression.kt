@@ -48,10 +48,10 @@ private class ZstdSource(
         if (closed) throw IOException("closed")
         if (byteCount == 0L) return 0L
         val available = stream.available()
-        val want = minOf(byteCount, if (available > 0) available.toLong() else 8192L).toInt()
-        val tmp = buf?.takeIf { it.size >= want } ?: ByteArray(minOf(maxOf(want, 8192), 65536)).also { buf = it }
-        val toRead = minOf(want, tmp.size)
-        val n = stream.read(tmp, 0, toRead)
+        val maxChunk = if (available > 0) minOf(available, 65536) else 8192
+        val want = minOf(byteCount, maxChunk.toLong()).toInt()
+        val tmp = buf?.takeIf { it.size >= want } ?: ByteArray(maxOf(want, 8192)).also { buf = it }
+        val n = stream.read(tmp, 0, want)
         if (n < 0) return -1L
         sink.write(tmp, 0, n)
         return n.toLong()
