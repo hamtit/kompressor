@@ -241,7 +241,7 @@ internal class FrameDecoder(
         if (contentSize >= 0 && writePos - frameBase - dictSize > contentSize) {
             corrupted("frame larger than its content size")
         }
-        if (hasChecksum) hash.update(window, start, writePos - start)
+        if (hasChecksum && verifyChecksum) hash.update(window, start, writePos - start)
         return writePos - start
     }
 
