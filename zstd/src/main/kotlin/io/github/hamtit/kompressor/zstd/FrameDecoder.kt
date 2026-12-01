@@ -434,13 +434,52 @@ internal class FrameDecoder(
     }
 
     private fun executeSequences(count: Int, ll: SequenceTable, of: SequenceTable, ml: SequenceTable, from: Int, size: Int) {
-        val br = bits
-        br.init(block, from, size)
-        var llState = br.read(ll.accuracyLog)
-        var ofState = br.read(of.accuracyLog)
-        var mlState = br.read(ml.accuracyLog)
-        br.reload()
+        val b = block
+        val streamSize = size - from
+        if (streamSize <= 0) corrupted("empty bit stream")
+        val lastByte = b[size - 1].toInt() and 0xFF
+        if (lastByte == 0) corrupted("bit stream without end mark")
+        var brPtr: Int
+        var brContainer: Long
+        var brConsumed: Int
+        if (streamSize >= 8) {
+            brPtr = size - 8
+            brContainer = readLongLE(b, brPtr)
+            brConsumed = 8 - highBit(lastByte)
+        } else {
+            brPtr = from
+            var c = 0L
+            for (i in 0 until streamSize) c = c or ((b[from + i].toLong() and 0xFF) shl (8 * i))
+            brContainer = c
+            brConsumed = 8 - highBit(lastByte) + (8 - streamSize) * 8
+        }
 
+        val llLog = ll.accuracyLog
+        var llState = if (llLog == 0 || brConsumed >= 64) 0 else (((brContainer shl brConsumed) ushr 1) ushr (63 - llLog)).toInt()
+        brConsumed += llLog
+        val ofLog = of.accuracyLog
+        var ofState = if (ofLog == 0 || brConsumed >= 64) 0 else (((brContainer shl brConsumed) ushr 1) ushr (63 - ofLog)).toInt()
+        brConsumed += ofLog
+        val mlLog = ml.accuracyLog
+        var mlState = if (mlLog == 0 || brConsumed >= 64) 0 else (((brContainer shl brConsumed) ushr 1) ushr (63 - mlLog)).toInt()
+        brConsumed += mlLog
+        if (brConsumed <= 64) {
+            if (brPtr >= from + 8) {
+                brPtr -= brConsumed ushr 3
+                brConsumed = brConsumed and 7
+                brContainer = readLongLE(b, brPtr)
+            } else if (brPtr > from) {
+                var nbBytes = brConsumed ushr 3
+                if (brPtr - nbBytes < from) nbBytes = brPtr - from
+                brPtr -= nbBytes
+                brConsumed -= nbBytes * 8
+                brContainer = readLongLE(b, brPtr)
+            }
+        }
+
+        val llEntries = ll.entries
+        val ofEntries = of.entries
+        val mlEntries = ml.entries
         val out = window
         var op = writePos
         val blockEnd = writePos + blockMax
@@ -450,22 +489,49 @@ internal class FrameDecoder(
         val winSize = windowSize.toLong()
         val dict = dictSize
         val base = frameBase
+        val maxOffset = winSize + dict
         var r1 = rep1
         var r2 = rep2
         var r3 = rep3
 
         for (i in count - 1 downTo 0) {
-            // Offset
-            val ofBits = of.extraBits[ofState]
-            val ofValue = (of.baseValue[ofState].toLong() and 0xFFFFFFFFL) + br.read(ofBits)
-            br.reload()
-            val matchLength = ml.baseValue[mlState] + br.read(ml.extraBits[mlState])
-            val literalLength = ll.baseValue[llState] + br.read(ll.extraBits[llState])
-            br.reload()
+            val ofEntry = ofEntries[ofState]
+            val mlEntry = mlEntries[mlState]
+            val llEntry = llEntries[llState]
+
+            val ofBits = (ofEntry.toInt() ushr 16) and 0xFF
+            val ofExtra = if (ofBits == 0 || brConsumed >= 64) 0 else (((brContainer shl brConsumed) ushr 1) ushr (63 - ofBits)).toInt()
+            brConsumed += ofBits
+            val ofValue = (ofEntry ushr 32) + ofExtra
+
+            // mlBits + llBits <= 32, so reload only when fewer than 32 bits remain in the container.
+            if (brConsumed > 32 && brConsumed <= 64) {
+                if (brPtr >= from + 8) {
+                    brPtr -= brConsumed ushr 3
+                    brConsumed = brConsumed and 7
+                    brContainer = readLongLE(b, brPtr)
+                } else if (brPtr > from) {
+                    var nbBytes = brConsumed ushr 3
+                    if (brPtr - nbBytes < from) nbBytes = brPtr - from
+                    brPtr -= nbBytes
+                    brConsumed -= nbBytes * 8
+                    brContainer = readLongLE(b, brPtr)
+                }
+            }
+
+            val mlBits = (mlEntry.toInt() ushr 16) and 0xFF
+            val mlExtra = if (mlBits == 0 || brConsumed >= 64) 0 else (((brContainer shl brConsumed) ushr 1) ushr (63 - mlBits)).toInt()
+            brConsumed += mlBits
+            val matchLength = (mlEntry ushr 32).toInt() + mlExtra
+
+            val llBits = (llEntry.toInt() ushr 16) and 0xFF
+            val llExtra = if (llBits == 0 || brConsumed >= 64) 0 else (((brContainer shl brConsumed) ushr 1) ushr (63 - llBits)).toInt()
+            brConsumed += llBits
+            val literalLength = (llEntry ushr 32).toInt() + llExtra
 
             val offset: Int
             if (ofValue > 3) {
-                if (ofValue - 3 > winSize + dict) corrupted("offset beyond the window")
+                if (ofValue - 3 > maxOffset) corrupted("offset beyond the window")
                 offset = (ofValue - 3).toInt()
                 r3 = r2
                 r2 = r1
@@ -488,18 +554,61 @@ internal class FrameDecoder(
             }
 
             if (i != 0) {
-                llState = ll.nextBase[llState] + br.read(ll.nbBits[llState])
-                mlState = ml.nextBase[mlState] + br.read(ml.nbBits[mlState])
-                ofState = of.nextBase[ofState] + br.read(of.nbBits[ofState])
-                br.reload()
+                // llNb + mlNb + ofNb <= 26, so reload only when fewer than 26 bits remain.
+                if (brConsumed > 38 && brConsumed <= 64) {
+                    if (brPtr >= from + 8) {
+                        brPtr -= brConsumed ushr 3
+                        brConsumed = brConsumed and 7
+                        brContainer = readLongLE(b, brPtr)
+                    } else if (brPtr > from) {
+                        var nbBytes = brConsumed ushr 3
+                        if (brPtr - nbBytes < from) nbBytes = brPtr - from
+                        brPtr -= nbBytes
+                        brConsumed -= nbBytes * 8
+                        brContainer = readLongLE(b, brPtr)
+                    }
+                }
+                val llInt = llEntry.toInt()
+                val llNb = (llInt ushr 10) and 0x3F
+                llState = (llInt and 0x3FF) + if (llNb == 0 || brConsumed >= 64) 0 else (((brContainer shl brConsumed) ushr 1) ushr (63 - llNb)).toInt()
+                brConsumed += llNb
+
+                val mlInt = mlEntry.toInt()
+                val mlNb = (mlInt ushr 10) and 0x3F
+                mlState = (mlInt and 0x3FF) + if (mlNb == 0 || brConsumed >= 64) 0 else (((brContainer shl brConsumed) ushr 1) ushr (63 - mlNb)).toInt()
+                brConsumed += mlNb
+
+                val ofInt = ofEntry.toInt()
+                val ofNb = (ofInt ushr 10) and 0x3F
+                ofState = (ofInt and 0x3FF) + if (ofNb == 0 || brConsumed >= 64) 0 else (((brContainer shl brConsumed) ushr 1) ushr (63 - ofNb)).toInt()
+                brConsumed += ofNb
+
+                if (brConsumed <= 64) {
+                    if (brPtr >= from + 8) {
+                        brPtr -= brConsumed ushr 3
+                        brConsumed = brConsumed and 7
+                        brContainer = readLongLE(b, brPtr)
+                    } else if (brPtr > from) {
+                        var nbBytes = brConsumed ushr 3
+                        if (brPtr - nbBytes < from) nbBytes = brPtr - from
+                        brPtr -= nbBytes
+                        brConsumed -= nbBytes * 8
+                        brContainer = readLongLE(b, brPtr)
+                    }
+                }
             }
 
             if (literalLength > le - lp) corrupted("not enough literals")
             if (literalLength.toLong() + matchLength > blockEnd - op) corrupted("block larger than the maximum block size")
             if (literalLength > 0) {
-                System.arraycopy(lits, lp, out, op, literalLength)
-                lp += literalLength
-                op += literalLength
+                if (literalLength <= 32) {
+                    val litEndOp = op + literalLength
+                    while (op < litEndOp) out[op++] = lits[lp++]
+                } else {
+                    System.arraycopy(lits, lp, out, op, literalLength)
+                    lp += literalLength
+                    op += literalLength
+                }
             }
 
             // The output so far (and the dictionary while within the window) may be referenced.
@@ -508,9 +617,19 @@ internal class FrameDecoder(
             if (offset > limit) corrupted("offset beyond the available data")
             val src = op - offset
             if (offset >= matchLength) {
-                System.arraycopy(out, src, out, op, matchLength)
-                op += matchLength
-            } else {
+                if (matchLength <= 32) {
+                    var s = src
+                    val matchEndOp = op + matchLength
+                    while (op < matchEndOp) out[op++] = out[s++]
+                } else {
+                    System.arraycopy(out, src, out, op, matchLength)
+                    op += matchLength
+                }
+            } else if (offset == 1) {
+                val fillByte = out[src]
+                val matchEndOp = op + matchLength
+                while (op < matchEndOp) out[op++] = fillByte
+            } else if (offset >= 8 && matchLength >= 32) {
                 // Overlapping copy: repeat the pattern, doubling the copied span each time.
                 var left = matchLength
                 while (left > 0) {
@@ -519,10 +638,24 @@ internal class FrameDecoder(
                     op += n
                     left -= n
                 }
+            } else {
+                var s = src
+                val matchEndOp = op + matchLength
+                while (op < matchEndOp) out[op++] = out[s++]
             }
         }
-        br.reload()
-        if (!br.finished()) corrupted("sequence bit stream size mismatch")
+        if (brConsumed <= 64) {
+            if (brPtr >= from + 8) {
+                brPtr -= brConsumed ushr 3
+                brConsumed = brConsumed and 7
+            } else if (brPtr > from) {
+                var nbBytes = brConsumed ushr 3
+                if (brPtr - nbBytes < from) nbBytes = brPtr - from
+                brPtr -= nbBytes
+                brConsumed -= nbBytes * 8
+            }
+        }
+        if (brPtr != from || brConsumed != 64) corrupted("sequence bit stream size mismatch")
         rep1 = r1
         rep2 = r2
         rep3 = r3
