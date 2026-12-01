@@ -29,6 +29,9 @@ internal class FrameDecoder(
     private var literals = EMPTY
     private val bits = BackwardBitReader()
     private val hash = XxHash64()
+    private var scratch: DecoderScratch? = null
+
+    private fun getScratch(): DecoderScratch = scratch ?: DecoderScratch().also { scratch = it }
 
     private var inFrame = false
     private var endOfInput = false
@@ -422,7 +425,7 @@ internal class FrameDecoder(
         var p = headerSize
         val table: HuffmanTable
         if (type == 2) {
-            val (t, used) = HuffmanTable.read(b, p, end, bits)
+            val (t, used) = HuffmanTable.read(b, p, end, bits, getScratch())
             table = t
             huffman = t
             p += used
@@ -506,7 +509,7 @@ internal class FrameDecoder(
             if (p >= size) corrupted("truncated sequences header")
             Pair(field.rle(block[p].toInt() and 0xFF), 1)
         }
-        2 -> field.read(block, p, size)
+        2 -> field.read(block, p, size, getScratch())
         else -> Pair(previous ?: corrupted("repeated ${field.name} table without a previous table"), 0)
     }
 

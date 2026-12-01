@@ -10,10 +10,16 @@ internal class HuffmanTable(val maxBits: Int, val entries: ShortArray) {
         private const val MAX_WEIGHT_LOG = 6
 
         /** Reads a Huffman tree description from `b[from until to]`, returning the table and the bytes it used. */
-        fun read(b: ByteArray, from: Int, to: Int, reader: BackwardBitReader): Pair<HuffmanTable, Int> {
+        fun read(
+            b: ByteArray,
+            from: Int,
+            to: Int,
+            reader: BackwardBitReader,
+            scratch: DecoderScratch? = null,
+        ): Pair<HuffmanTable, Int> {
             if (from >= to) corrupted("missing Huffman tree description")
             val header = b[from].toInt() and 0xFF
-            val weights = IntArray(256)
+            val weights = scratch?.symbol ?: IntArray(256)
             val numWeights: Int
             val used: Int
             if (header >= 128) {
@@ -28,14 +34,14 @@ internal class HuffmanTable(val maxBits: Int, val entries: ShortArray) {
             } else {
                 val end = from + 1 + header
                 if (header == 0 || end > to) corrupted("truncated Huffman weights")
-                val nc = Fse.readCounts(b, from + 1, end, 255, MAX_WEIGHT_LOG)
-                val fse = Fse.build(nc)
+                val nc = Fse.readCounts(b, from + 1, end, 255, MAX_WEIGHT_LOG, scratch?.counts ?: IntArray(256))
+                val fse = Fse.build(nc, scratch)
                 val streamStart = from + 1 + nc.bytesRead
                 if (streamStart >= end) corrupted("missing Huffman weight stream")
                 numWeights = decodeWeights(fse, b, streamStart, end, weights, reader)
                 used = 1 + header
             }
-            return Pair(build(weights, numWeights), used)
+            return Pair(build(weights, numWeights, scratch), used)
         }
 
         private fun decodeWeights(
@@ -73,7 +79,7 @@ internal class HuffmanTable(val maxBits: Int, val entries: ShortArray) {
             return n
         }
 
-        private fun build(weights: IntArray, numWeights: Int): HuffmanTable {
+        private fun build(weights: IntArray, numWeights: Int, scratch: DecoderScratch?): HuffmanTable {
             var sum = 0
             for (i in 0 until numWeights) {
                 val w = weights[i]
@@ -88,7 +94,8 @@ internal class HuffmanTable(val maxBits: Int, val entries: ShortArray) {
             val numSymbols = numWeights + 1
             weights[numWeights] = highBit(rest) + 1
 
-            val rankStart = IntArray(maxBits + 2)
+            val rankStart = scratch?.rankStart ?: IntArray(maxBits + 2)
+            rankStart.fill(0, 0, maxBits + 2)
             for (s in 0 until numSymbols) {
                 val w = weights[s]
                 if (w > 0) rankStart[w + 1] += 1 shl (w - 1)
