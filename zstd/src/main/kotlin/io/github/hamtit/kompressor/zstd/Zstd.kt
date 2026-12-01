@@ -20,8 +20,16 @@ public object Zstd {
         dictionary: ZstdDictionary? = null,
         maxWindowSize: Int = DEFAULT_MAX_WINDOW_SIZE,
     ): ByteArray {
-        val input = ZstdInputStream(ByteArrayInputStream(data), maxWindowSize, dictionary)
-        return input.readBytes()
+        require(maxWindowSize > 0) { "maxWindowSize must be positive" }
+        val preallocLimit = minOf(maxWindowSize.toLong(), maxOf(data.size.toLong() * 16, 1L shl 20))
+        val decoder = FrameDecoder(
+            ByteArrayInputStream(data),
+            maxWindowSize,
+            dictionary,
+            verifyChecksum = true,
+            preallocLimit = preallocLimit,
+        )
+        return decoder.decompressAll()
     }
 
     /** Returns a stream that decompresses [input]. See [ZstdInputStream]. */
