@@ -24,13 +24,14 @@ public class ZstdInputStream @JvmOverloads constructor(
     dictionary: ZstdDictionary? = null,
     verifyChecksum: Boolean = true,
 ) : InputStream() {
-    private val decoder = FrameDecoder(input, maxWindowSize, dictionary, verifyChecksum)
+    private val decoder: FrameDecoder
     private var closed = false
     private var eof = false
     private val single = ByteArray(1)
 
     init {
         require(maxWindowSize > 0) { "maxWindowSize must be positive" }
+        decoder = FrameDecoder(input, maxWindowSize, dictionary, verifyChecksum)
     }
 
     override fun read(): Int = if (read(single, 0, 1) < 0) -1 else single[0].toInt() and 0xFF

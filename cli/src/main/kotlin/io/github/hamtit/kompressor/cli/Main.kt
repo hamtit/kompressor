@@ -10,23 +10,30 @@ private const val USAGE = """usage:
   kompressor zstd-decompress <in.zst> <out> [--dict <dictionary>]
   kompressor zstd-bench <in.zst> [--iterations N] [--dict <dictionary>]"""
 
+private fun usage(): Nothing {
+    System.err.println(USAGE)
+    exitProcess(2)
+}
+
 fun main(args: Array<String>) {
-    if (args.size < 2) {
-        System.err.println(USAGE)
-        exitProcess(2)
-    }
     val positional = mutableListOf<String>()
     var dict: ZstdDictionary? = null
     var iterations = 20
     var i = 0
     while (i < args.size) {
         when (args[i]) {
-            "--dict" -> dict = ZstdDictionary(File(args[++i]).readBytes())
-            "--iterations" -> iterations = args[++i].toInt()
+            "--dict" -> dict = ZstdDictionary(File(args.getOrNull(++i) ?: usage()).readBytes())
+            "--iterations" -> iterations = args.getOrNull(++i)?.toIntOrNull()?.takeIf { it > 0 } ?: usage()
             else -> positional += args[i]
         }
         i++
     }
+    val expected = when (positional.firstOrNull()) {
+        "zstd-decompress" -> 3
+        "zstd-bench" -> 2
+        else -> usage()
+    }
+    if (positional.size != expected) usage()
     when (positional[0]) {
         "zstd-decompress" -> {
             File(positional[1]).inputStream().buffered().use { input ->
@@ -48,10 +55,6 @@ fun main(args: Array<String>) {
             times.sort()
             val median = times[times.size / 2]
             println("%d -> %d bytes, median %.2f ms (%.0f MB/s)".format(data.size, size, median, size / median / 1000))
-        }
-        else -> {
-            System.err.println(USAGE)
-            exitProcess(2)
         }
     }
 }

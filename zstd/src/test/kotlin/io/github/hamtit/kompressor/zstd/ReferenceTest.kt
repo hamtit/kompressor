@@ -166,6 +166,7 @@ class ReferenceTest {
         }
         assertFailsWith<ZstdException> { Zstd.decompress(c, maxWindowSize = 1 shl 20) }
         assertContentEquals(data, Zstd.decompress(c, maxWindowSize = 1 shl 21))
+        assertFailsWith<IllegalArgumentException> { ZstdInputStream(ByteArrayInputStream(c), maxWindowSize = 0) }
     }
 
     @Test
