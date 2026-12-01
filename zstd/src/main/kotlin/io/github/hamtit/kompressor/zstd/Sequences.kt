@@ -1,16 +1,16 @@
 package io.github.hamtit.kompressor.zstd
 
 /**
- * An FSE table for one of the sequence fields, with the value of each state's code already resolved:
- * the field value is `baseValue[state] + read(extraBits[state])`, and the next state is
- * `nextBase[state] + read(nbBits[state])`.
+ * An FSE table for one of the sequence fields, with the value of each state's code already resolved.
+ * Each entry in [entries] packs:
+ * - bits 0..9: `nextBase` (0..511)
+ * - bits 10..15: `nbBits` (0..9)
+ * - bits 16..23: `extraBits` (0..31)
+ * - bits 32..63: `baseValue` (unsigned 32-bit integer)
  */
 internal class SequenceTable(
     val accuracyLog: Int,
-    val nbBits: IntArray,
-    val nextBase: IntArray,
-    val extraBits: IntArray,
-    val baseValue: IntArray,
+    val entries: LongArray,
 )
 
 internal enum class SequenceField(
@@ -76,28 +76,26 @@ internal enum class SequenceField(
     ),
     ;
 
-    val predefined: SequenceTable = toSequenceTable(Fse.build(defaultCounts, defaultCounts.size - 1, defaultLog))
-
-    fun toSequenceTable(fse: FseTable): SequenceTable {
-        val size = fse.symbol.size
-        val extra = IntArray(size)
-        val base = IntArray(size)
-        for (i in 0 until size) {
-            val s = fse.symbol[i]
-            extra[i] = extraBits[s]
-            base[i] = baseValues[s]
-        }
-        return SequenceTable(fse.accuracyLog, fse.nbBits, fse.baseline, extra, base)
-    }
+    val predefined: SequenceTable = SequenceTable(
+        defaultLog,
+        Fse.buildSequenceEntries(defaultCounts, defaultCounts.size - 1, defaultLog, baseValues, extraBits),
+    )
 
     fun rle(symbol: Int): SequenceTable {
         if (symbol > maxSymbol) corrupted("$name code out of range")
-        return SequenceTable(0, intArrayOf(0), intArrayOf(0), intArrayOf(extraBits[symbol]), intArrayOf(baseValues[symbol]))
+        return SequenceTable(0, longArrayOf(packEntry(baseValues[symbol], extraBits[symbol], 0, 0)))
     }
 
     /** Reads an FSE table description; returns the table and the number of bytes it used. */
-    fun read(b: ByteArray, from: Int, to: Int): Pair<SequenceTable, Int> {
-        val nc = Fse.readCounts(b, from, to, maxSymbol, maxLog)
-        return Pair(toSequenceTable(Fse.build(nc)), nc.bytesRead)
+    fun read(b: ByteArray, from: Int, to: Int, scratch: DecoderScratch? = null): Pair<SequenceTable, Int> {
+        val nc = Fse.readCounts(b, from, to, maxSymbol, maxLog, scratch?.counts ?: IntArray(maxSymbol + 1))
+        val entries = Fse.buildSequenceEntries(nc.counts, nc.maxSymbol, nc.accuracyLog, baseValues, extraBits, scratch)
+        return Pair(SequenceTable(nc.accuracyLog, entries), nc.bytesRead)
     }
 }
+
+private fun packEntry(baseValue: Int, extraBits: Int, nbBits: Int, nextBase: Int): Long =
+    ((baseValue.toLong() and 0xFFFFFFFFL) shl 32) or
+        (extraBits.toLong() shl 16) or
+        (nbBits.toLong() shl 10) or
+        nextBase.toLong()

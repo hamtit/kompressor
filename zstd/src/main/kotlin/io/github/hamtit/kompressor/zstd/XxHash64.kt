@@ -37,9 +37,22 @@ internal class XxHash64 {
             stripe(pending, 0)
             pendingSize = 0
         }
-        while (end - p >= 32) {
-            stripe(b, p)
-            p += 32
+        if (end - p >= 32) {
+            var a1 = v1
+            var a2 = v2
+            var a3 = v3
+            var a4 = v4
+            do {
+                a1 = round(a1, readLongLE(b, p))
+                a2 = round(a2, readLongLE(b, p + 8))
+                a3 = round(a3, readLongLE(b, p + 16))
+                a4 = round(a4, readLongLE(b, p + 24))
+                p += 32
+            } while (end - p >= 32)
+            v1 = a1
+            v2 = a2
+            v3 = a3
+            v4 = a4
         }
         if (p < end) {
             System.arraycopy(b, p, pending, 0, end - p)

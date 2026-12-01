@@ -6,14 +6,29 @@ internal class NormalizedCounts(val counts: IntArray, val maxSymbol: Int, val ac
 /** A decoded FSE table: for each state, the symbol, the number of bits to read and the base of the next state. */
 internal class FseTable(val accuracyLog: Int, val symbol: IntArray, val nbBits: IntArray, val baseline: IntArray)
 
+/** Reusable scratch buffers owned by a [FrameDecoder] to avoid per-block table-build allocations. */
+internal class DecoderScratch {
+    val counts = IntArray(256)
+    val next = IntArray(256)
+    val symbol = IntArray(512)
+    val rankStart = IntArray(13)
+}
+
 internal object Fse {
     /**
      * Reads an FSE table description from `b[from until to]`.
      * Symbols above [maxSymbol] or an accuracy log above [maxLog] are rejected.
      */
-    fun readCounts(b: ByteArray, from: Int, to: Int, maxSymbol: Int, maxLog: Int): NormalizedCounts {
+    fun readCounts(
+        b: ByteArray,
+        from: Int,
+        to: Int,
+        maxSymbol: Int,
+        maxLog: Int,
+        countsBuf: IntArray = IntArray(maxSymbol + 1),
+    ): NormalizedCounts {
         if (from >= to) corrupted("missing FSE table description")
-        val counts = IntArray(maxSymbol + 1)
+        val counts = countsBuf
         var bitPos = 0
         val limitBits = (to - from) * 8
 
@@ -78,14 +93,57 @@ internal object Fse {
         return NormalizedCounts(counts, symbol - 1, log, (bitPos + 7) ushr 3)
     }
 
-    fun build(nc: NormalizedCounts): FseTable = build(nc.counts, nc.maxSymbol, nc.accuracyLog)
+    fun build(nc: NormalizedCounts, scratch: DecoderScratch? = null): FseTable =
+        build(nc.counts, nc.maxSymbol, nc.accuracyLog, scratch)
 
-    fun build(counts: IntArray, maxSymbol: Int, log: Int): FseTable {
+    fun build(counts: IntArray, maxSymbol: Int, log: Int, scratch: DecoderScratch? = null): FseTable {
         val tableSize = 1 shl log
         val symbol = IntArray(tableSize)
         val nbBits = IntArray(tableSize)
         val baseline = IntArray(tableSize)
-        val next = IntArray(maxSymbol + 1)
+        val next = scratch?.next ?: IntArray(maxSymbol + 1)
+        spreadSymbols(counts, maxSymbol, tableSize, symbol, next)
+        for (u in 0 until tableSize) {
+            val s = symbol[u]
+            val n = next[s]++
+            val nb = log - highBit(n)
+            nbBits[u] = nb
+            baseline[u] = (n shl nb) - tableSize
+        }
+        return FseTable(log, symbol, nbBits, baseline)
+    }
+
+    /**
+     * Builds a packed [SequenceTable] entry array directly from normalized counts,
+     * avoiding intermediate `symbol`, `nbBits`, and `baseline` allocations.
+     */
+    fun buildSequenceEntries(
+        counts: IntArray,
+        maxSymbol: Int,
+        log: Int,
+        baseValues: IntArray,
+        extraBits: IntArray,
+        scratch: DecoderScratch? = null,
+    ): LongArray {
+        val tableSize = 1 shl log
+        val symbol = scratch?.symbol ?: IntArray(tableSize)
+        val next = scratch?.next ?: IntArray(maxSymbol + 1)
+        spreadSymbols(counts, maxSymbol, tableSize, symbol, next)
+        val entries = LongArray(tableSize)
+        for (u in 0 until tableSize) {
+            val s = symbol[u]
+            val n = next[s]++
+            val nb = log - highBit(n)
+            val bl = (n shl nb) - tableSize
+            entries[u] = ((baseValues[s].toLong() and 0xFFFFFFFFL) shl 32) or
+                (extraBits[s].toLong() shl 16) or
+                (nb.toLong() shl 10) or
+                bl.toLong()
+        }
+        return entries
+    }
+
+    private fun spreadSymbols(counts: IntArray, maxSymbol: Int, tableSize: Int, symbol: IntArray, next: IntArray) {
         var high = tableSize - 1
         for (s in 0..maxSymbol) {
             if (counts[s] == -1) {
@@ -107,13 +165,5 @@ internal object Fse {
             }
         }
         if (pos != 0) corrupted("invalid FSE distribution")
-        for (u in 0 until tableSize) {
-            val s = symbol[u]
-            val n = next[s]++
-            val nb = log - highBit(n)
-            nbBits[u] = nb
-            baseline[u] = (n shl nb) - tableSize
-        }
-        return FseTable(log, symbol, nbBits, baseline)
     }
 }
