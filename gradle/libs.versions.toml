@@ -1,0 +1,11 @@
+[versions]
+okhttp = "5.2.0"
+okhttpTest = "5.5.1"
+zstdJni = "1.6.0-1"
+
+[libraries]
+# zstd-okhttp は OkHttp 5 の CompressionInterceptor に合わせる (CompressionInterceptor が入った 5.2.0 以降)
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+okhttp-test = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttpTest" }
+okhttp-mockwebserver = { module = "com.squareup.okhttp3:mockwebserver3", version.ref = "okhttpTest" }
+zstd-jni = { module = "com.github.luben:zstd-jni", version.ref = "zstdJni" }
