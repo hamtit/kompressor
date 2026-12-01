@@ -345,7 +345,7 @@ internal class FrameDecoder(
             table = huffman ?: corrupted("repeated Huffman table without a previous table")
         }
         if (sizeFormat == 0) {
-            table.decodeStream(b, p, end, literals, 0, regenerated, bits)
+            table.decodeStream(b, p, end, literals, 0, regenerated)
         } else {
             if (end - p < 10) corrupted("truncated Huffman streams")
             val s1 = (b[p].toInt() and 0xFF) or ((b[p + 1].toInt() and 0xFF) shl 8)
@@ -359,10 +359,7 @@ internal class FrameDecoder(
             val segment = (regenerated + 3) / 4
             val last = regenerated - 3 * segment
             if (last < 0) corrupted("too few literals for 4 streams")
-            table.decodeStream(b, start1, start2, literals, 0, segment, bits)
-            table.decodeStream(b, start2, start3, literals, segment, segment, bits)
-            table.decodeStream(b, start3, start4, literals, 2 * segment, segment, bits)
-            table.decodeStream(b, start4, end, literals, 3 * segment, last, bits)
+            table.decode4Streams(b, start1, start2, start3, start4, end, literals, segment, last)
         }
         literalBuf = literals
         litPos = 0
