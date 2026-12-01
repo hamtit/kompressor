@@ -24,8 +24,8 @@ internal class FrameDecoder(
         private set
 
     private val header = ByteArray(18)
-    private val block = ByteArray(MAX_BLOCK_SIZE)
-    private val literals = ByteArray(MAX_BLOCK_SIZE)
+    private val block = ByteArray(MAX_BLOCK_SIZE + COPY_PAD)
+    private val literals = ByteArray(MAX_BLOCK_SIZE + COPY_PAD)
     private val bits = BackwardBitReader()
     private val hash = XxHash64()
 
@@ -251,10 +251,10 @@ internal class FrameDecoder(
      * window size bytes.
      */
     private fun reserve(n: Int) {
-        if (writePos + n <= window.size) return
+        if (writePos + n + COPY_PAD <= window.size) return
         val produced = writePos - frameBase - dictSize
         val keep = if (produced <= windowSize) (produced + dictSize).toInt() else windowSize
-        val needed = keep.toLong() + n
+        val needed = keep.toLong() + n + COPY_PAD
         val target = needed + maxOf(keep / 4, n)
         val dest = if (target > window.size) {
             ByteArray(minOf(target, Int.MAX_VALUE.toLong() - 8).toInt().also {
@@ -601,43 +601,53 @@ internal class FrameDecoder(
             if (literalLength > le - lp) corrupted("not enough literals")
             if (literalLength.toLong() + matchLength > blockEnd - op) corrupted("block larger than the maximum block size")
             if (literalLength > 0) {
-                if (literalLength <= 32) {
-                    val litEndOp = op + literalLength
-                    while (op < litEndOp) out[op++] = lits[lp++]
+                if (literalLength <= 8) {
+                    writeLongLE(out, op, readLongLE(lits, lp))
+                } else if (literalLength <= 32) {
+                    var k = 0
+                    do {
+                        writeLongLE(out, op + k, readLongLE(lits, lp + k))
+                        k += 8
+                    } while (k < literalLength)
                 } else {
                     System.arraycopy(lits, lp, out, op, literalLength)
-                    lp += literalLength
-                    op += literalLength
                 }
+                lp += literalLength
+                op += literalLength
             }
 
             // The output so far (and the dictionary while within the window) may be referenced.
-            val produced = op - base - dict
-            val limit = if (produced <= winSize) produced + dict else winSize
+            val available = op - base
+            val limit = if (available <= maxOffset) available else winSize
             if (offset > limit) corrupted("offset beyond the available data")
             val src = op - offset
-            if (offset >= matchLength) {
-                if (matchLength <= 32) {
-                    var s = src
-                    val matchEndOp = op + matchLength
-                    while (op < matchEndOp) out[op++] = out[s++]
-                } else {
+            if (offset >= 8) {
+                if (matchLength <= 8) {
+                    writeLongLE(out, op, readLongLE(out, src))
+                    op += matchLength
+                } else if (offset >= matchLength && matchLength > 64) {
                     System.arraycopy(out, src, out, op, matchLength)
                     op += matchLength
+                } else {
+                    var s = src
+                    var d = op
+                    val matchEndOp = op + matchLength
+                    do {
+                        writeLongLE(out, d, readLongLE(out, s))
+                        s += 8
+                        d += 8
+                    } while (d < matchEndOp)
+                    op = matchEndOp
                 }
             } else if (offset == 1) {
-                val fillByte = out[src]
+                val pattern = (out[src].toLong() and 0xFF) * 0x0101010101010101L
+                var d = op
                 val matchEndOp = op + matchLength
-                while (op < matchEndOp) out[op++] = fillByte
-            } else if (offset >= 8 && matchLength >= 32) {
-                // Overlapping copy: repeat the pattern, doubling the copied span each time.
-                var left = matchLength
-                while (left > 0) {
-                    val n = minOf(left, op - src)
-                    System.arraycopy(out, src, out, op, n)
-                    op += n
-                    left -= n
-                }
+                do {
+                    writeLongLE(out, d, pattern)
+                    d += 8
+                } while (d < matchEndOp)
+                op = matchEndOp
             } else {
                 var s = src
                 val matchEndOp = op + matchLength
@@ -671,6 +681,7 @@ internal class FrameDecoder(
         const val SKIPPABLE_MAGIC = 0x184D2A50
         const val SKIPPABLE_MASK = 0xFFFFFFF0.toInt()
         const val MAX_BLOCK_SIZE = 128 * 1024
+        private const val COPY_PAD = 16
         private val DICT_ID_SIZES = intArrayOf(0, 1, 2, 4)
     }
 }
